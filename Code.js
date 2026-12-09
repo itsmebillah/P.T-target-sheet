@@ -728,7 +728,30 @@ var LedgerService = (function() {
     return results;
   }
 
+  // Serializes ledger saves. saveMonthlyTargets() reads the whole ledger,
+  // merges the submission in memory and rewrites the sheet, so two
+  // concurrent saves would both read the same old rows and the last writer
+  // would silently drop the first submission's dealers. The script lock
+  // makes the read-modify-write (including the submission metadata record)
+  // atomic across executions. A script-wide lock is used (not a user lock)
+  // because the writers are different TSMs.
+  var SAVE_LOCK_TIMEOUT_MS = 30000;
+
   function saveMonthlyTargets(user, payload) {
+    var lock = LockService.getScriptLock();
+    try {
+      lock.waitLock(SAVE_LOCK_TIMEOUT_MS);
+    } catch (lockError) {
+      throw new Error("Another target submission is in progress. Please try again in a few seconds.");
+    }
+    try {
+      return saveMonthlyTargetsLocked(user, payload);
+    } finally {
+      lock.releaseLock();
+    }
+  }
+
+  function saveMonthlyTargetsLocked(user, payload) {
     ensureStructure();
 
     var monthKey = DateService.normalizeMonthKey(payload.month);
